@@ -50,7 +50,11 @@ before the build.
 commands, and, before the install, points the `resolved` URLs of `yarn.lock`
 that name the public registry at the Nexus registry `npm-context` set: yarn 1
 fetches the URL written in the lockfile, and the runners do not reach the
-public registry. The rewrite stays in the job's workspace.
+public registry. It also writes the project's `.npmrc` with the registry, the
+credentials as an unscoped `_auth` and `always-auth=true`: yarn 1 ignores the
+scoped `//host/path/:_auth` line `npm-context` writes for npm, and fetched the
+tarballs without credentials (Nexus answers 401). Both changes stay in the
+job's workspace.
 
 ### Signing
 

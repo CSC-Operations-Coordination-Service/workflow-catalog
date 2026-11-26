@@ -60,8 +60,10 @@ on:
           install-command, the `resolved` URLs of yarn.lock that name the public
           registry are pointed at the Nexus registry npm-context set (yarn 1
           fetches the URL written in the lockfile, and the runners do not reach
-          the public registry), and yarn gets that npmrc as the project's
-          .npmrc. Both changes stay in the job's workspace.
+          the public registry), and the project's .npmrc gets the registry and
+          its credentials unscoped, with always-auth: yarn 1 ignores the scoped
+          `//host/path/:_auth` line npm-context writes, and fetched the tarballs
+          without credentials (401). Both changes stay in the job's workspace.
         required: false
         type: string
         default: "npm"
@@ -271,7 +273,7 @@ jobs:
       working-directory: ${{ inputs.working-directory }}
       node-version: ${{ inputs.node-version }}
       use-nexus-registry: true
-      install-command: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; cp "$NPM_CONFIG_USERCONFIG" .npmrc; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
+      install-command: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; auth="$(sed -n "s#^//.*:_auth=##p" "$NPM_CONFIG_USERCONFIG")"; { echo "registry=$reg"; if [ -n "$auth" ]; then echo "_auth=$auth"; echo "always-auth=true"; fi; } > .npmrc; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
       build-command: ${{ inputs.build-command != '' && inputs.build-command || (inputs.package-manager == 'yarn' && 'yarn build' || 'npm run build') }}
       build-env: ${{ inputs.build-env }}
       run-lint: ${{ inputs.run-lint }}
@@ -436,7 +438,7 @@ jobs:
           done
 
       - name: Install
-        run: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; cp "$NPM_CONFIG_USERCONFIG" .npmrc; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
+        run: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; auth="$(sed -n "s#^//.*:_auth=##p" "$NPM_CONFIG_USERCONFIG")"; { echo "registry=$reg"; if [ -n "$auth" ]; then echo "_auth=$auth"; echo "always-auth=true"; fi; } > .npmrc; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
 
       - name: Build
         run: ${{ inputs.build-command != '' && inputs.build-command || (inputs.package-manager == 'yarn' && 'yarn build' || 'npm run build') }}
