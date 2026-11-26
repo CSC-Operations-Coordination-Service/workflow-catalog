@@ -1,0 +1,562 @@
+name: Grafana plugin (reusable)
+
+# Builds a Grafana plugin, packages it as the zip Grafana installs, and delivers
+# it as an nginx image serving that zip, so a Grafana on the swarm installs the
+# plugin from inside the cluster:
+#
+#   GF_PLUGINS_PREINSTALL_SYNC=<plugin-id>@<version>@http://<service>:8080/<plugin-id>-<version>.zip
+#
+# Jobs:
+#   checks   node-workflow.yml: install -> lint -> build -> test (optional,
+#            run-checks), with its SonarQube scan when asked
+#   backend  Go backend: vet, test, build (only when go-version is set)
+#   package  install -> (version from the tag) -> build -> (backend binaries)
+#            -> (sign) -> grafana-plugin-package: the zip and its .sha256, kept
+#            as an artifact; with the default image, its Dockerfile too
+#   image    docker-build.yml: the image, to Nexus docker-dev on a branch build
+#            and docker-prod on a tag (not on pull requests; build-image)
+#
+# Version: on a tag, the tag without its leading `v` (x.y.z, or x.y.z-pre),
+# written to package.json before the build so plugin.json carries it; on any
+# other build, package.json's version. The zip is <plugin-id>-<version>.zip.
+#
+# Image: by default this workflow writes the Dockerfile (nginx-unprivileged,
+# /health, /<plugin-id>-<version>.zip and /<plugin-id>.zip), so a plugin
+# repository needs none. Set `dockerfile` to use the repository's own; the zip
+# is then extracted into `release-dir` before its build.
+#
+# Secrets: as node-workflow.yml and docker-build.yml (Nexus, and the image
+# build's), from `secrets: inherit` or, with secrets-source: openbao, from
+# OpenBao only (docs/openbao-secrets.md). Signing reads the repository secret
+# GRAFANA_ACCESS_POLICY_TOKEN, and only when sign-root-urls is set.
+#
+# The calling job needs:
+#   permissions: { contents: read, packages: write, id-token: write }
+# (id-token for openbao; packages because node-workflow.yml declares an
+# optional image job with packages: write, and GitHub checks nested
+# permissions before the run, even for a skipped job.)
+#
+# Full reference: docs/grafana-plugin.md.
+
+on:
+  workflow_call:
+    inputs:
+      # --- the plugin -----------------------------------------------------
+      working-directory:
+        description: "Directory of the plugin (package.json, the build's dist/), relative to the repository"
+        required: false
+        type: string
+        default: "."
+      node-version:
+        description: >
+          Node.js version of the build containers (node:<version>, a Debian
+          image: the package step needs bash and python3, which -alpine lacks).
+        required: false
+        type: string
+        default: "22"
+      package-manager:
+        description: >
+          `npm` (default) or `yarn` (yarn 1). With yarn and the default
+          install-command, the `resolved` URLs of yarn.lock that name the public
+          registry are pointed at the Nexus registry npm-context set (yarn 1
+          fetches the URL written in the lockfile, and the runners do not reach
+          the public registry), and yarn gets that npmrc as the project's
+          .npmrc. Both changes stay in the job's workspace.
+        required: false
+        type: string
+        default: "npm"
+      install-command:
+        description: "Install command; empty = `npm ci --no-audit --no-fund` or `yarn install --frozen-lockfile --non-interactive`"
+        required: false
+        type: string
+        default: ""
+      build-command:
+        description: "Build command, writing the plugin to <working-directory>/<dist-dir>; empty = `npm run build` or `yarn build`"
+        required: false
+        type: string
+        default: ""
+      build-env:
+        description: "Newline-separated KEY=value lines exported for the install and build (package job and checks)"
+        required: false
+        type: string
+        default: ""
+      dist-dir:
+        description: "Build output, relative to working-directory (plugin.json at its top)"
+        required: false
+        type: string
+        default: "dist"
+      package-exclude:
+        description: "Paths to leave out of the zip, globs relative to the plugin folder, one per line (*.map always)"
+        required: false
+        type: string
+        default: ""
+      version-from-tag:
+        description: "On a tag build, write the tag (without a leading v) to package.json before the build"
+        required: false
+        type: boolean
+        default: true
+      artifact-name:
+        description: "Name of the workflow artifact holding the zip (and the default image's files)"
+        required: false
+        type: string
+        default: "grafana-plugin"
+
+      # --- checks (node-workflow.yml) ---------------------------------------
+      run-checks:
+        description: "Run node-workflow.yml first (install, lint, build, test); the package job waits for it"
+        required: false
+        type: boolean
+        default: true
+      run-lint:
+        required: false
+        type: boolean
+        default: true
+      lint-command:
+        required: false
+        type: string
+        default: "npm run lint"
+      run-tests:
+        required: false
+        type: boolean
+        default: true
+      test-command:
+        required: false
+        type: string
+        default: "npm test"
+      run-sonarqube:
+        description: "node-workflow.yml's SonarQube scan (needs its secrets, or sonarqube in openbao-tools)"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Go backend (optional) --------------------------------------------
+      go-version:
+        description: "Go version of the backend job (golang:<version>); empty = no backend"
+        required: false
+        type: string
+        default: ""
+      go-test-command:
+        required: false
+        type: string
+        default: "go vet ./pkg/... && go test ./pkg/..."
+      go-build-command:
+        description: "Writes the backend binaries (gpx_*) to <working-directory>/<dist-dir>"
+        required: false
+        type: string
+        default: "go run github.com/magefile/mage -v build:linux"
+
+      # --- signing (optional) -----------------------------------------------
+      sign-root-urls:
+        description: >
+          Comma-separated root URLs for a private Grafana signature
+          (@grafana/sign-plugin, with the secret GRAFANA_ACCESS_POLICY_TOKEN).
+          Empty = unsigned: Grafana must list the plugin in
+          GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS.
+        required: false
+        type: string
+        default: ""
+
+      sign-plugin-version:
+        description: "@grafana/sign-plugin version for npx (through the Nexus npm registry)"
+        required: false
+        type: string
+        default: "latest"
+
+      # --- image (docker-build.yml) -----------------------------------------
+      build-image:
+        description: "Build and push the zip-server image (never on pull requests)"
+        required: false
+        type: boolean
+        default: true
+      image-name:
+        description: "Image repository name, without registry (required with build-image)"
+        required: false
+        type: string
+        default: ""
+      dockerfile:
+        description: "The repository's own Dockerfile (relative to the repository); empty = the image this workflow writes"
+        required: false
+        type: string
+        default: ""
+      docker-context:
+        description: "Build context with `dockerfile` (ignored for the default image)"
+        required: false
+        type: string
+        default: "."
+      release-dir:
+        description: "With `dockerfile`: where the zip is extracted before the build, relative to the repository"
+        required: false
+        type: string
+        default: "release"
+      nginx-image:
+        description: "Base image of the default image (pinned tag)"
+        required: false
+        type: string
+        default: "nginxinc/nginx-unprivileged:1.27-alpine"
+      insecure-registry:
+        description: "docker-build.yml's insecure-registry (true for a plain-HTTP Nexus Docker connector)"
+        required: false
+        type: boolean
+        default: false
+      scan-image:
+        required: false
+        type: boolean
+        default: false
+      scan-severity-cutoff:
+        required: false
+        type: string
+        default: "high"
+      scan-fail-build:
+        required: false
+        type: boolean
+        default: false
+      generate-sbom:
+        description: "docker-build.yml's image SBOM to Dependency-Track"
+        required: false
+        type: boolean
+        default: false
+
+      # --- runners and secrets ----------------------------------------------
+      runs-on:
+        description: "Runner label for every job (containerized for secrets-source: openbao)"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+      secrets-source:
+        description: "`github` (default) or `openbao`; as node-workflow.yml and docker-build.yml"
+        required: false
+        type: string
+        default: github
+      openbao-url:
+        required: false
+        type: string
+        default: "https://openbao:8200"
+      openbao-role:
+        description: "OpenBao JWT role of this repository, ci-<repo> (secrets-source: openbao)"
+        required: false
+        type: string
+        default: ""
+      openbao-tools:
+        description: "As node-workflow.yml; list nexus to read Nexus from the devsecops layout"
+        required: false
+        type: string
+        default: ""
+
+    outputs:
+      version:
+        description: "The version packaged"
+        value: ${{ jobs.package.outputs.version }}
+      plugin-id:
+        description: "The plugin id, from plugin.json"
+        value: ${{ jobs.package.outputs.plugin-id }}
+      zip:
+        description: "The zip's file name"
+        value: ${{ jobs.package.outputs.zip }}
+
+jobs:
+  checks:
+    if: inputs.run-checks
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/workflows/node-workflow.yml@feat/grafana-plugin-workflow
+    secrets: inherit
+    with:
+      runs-on: ${{ inputs.runs-on }}
+      secrets-source: ${{ inputs.secrets-source }}
+      openbao-url: ${{ inputs.openbao-url }}
+      openbao-role: ${{ inputs.openbao-role }}
+      openbao-tools: ${{ inputs.openbao-tools }}
+      working-directory: ${{ inputs.working-directory }}
+      node-version: ${{ inputs.node-version }}
+      use-nexus-registry: true
+      install-command: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; cp "$NPM_CONFIG_USERCONFIG" .npmrc; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
+      build-command: ${{ inputs.build-command != '' && inputs.build-command || (inputs.package-manager == 'yarn' && 'yarn build' || 'npm run build') }}
+      build-env: ${{ inputs.build-env }}
+      run-lint: ${{ inputs.run-lint }}
+      lint-command: ${{ inputs.lint-command }}
+      run-tests: ${{ inputs.run-tests }}
+      test-command: ${{ inputs.test-command }}
+      run-sonarqube: ${{ inputs.run-sonarqube }}
+
+  backend:
+    if: inputs.go-version != ''
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+      id-token: write
+    container:
+      image: golang:${{ inputs.go-version }}
+      # A sibling container on the node: join the overlay to reach OpenBao.
+      options: ${{ inputs.secrets-source == 'openbao' && '--network ocs_openbao' || '' }}
+    env:
+      # The build needs no VCS stamp, and never another toolchain: the image is it.
+      GOFLAGS: -buildvcs=false
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Read Nexus from OpenBao
+        if: inputs.secrets-source == 'openbao'
+        uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/actions/openbao-secrets@feat/grafana-plugin-workflow
+        with:
+          openbao-url: ${{ inputs.openbao-url }}
+          role: ${{ inputs.openbao-role }}
+          tools: ${{ contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'nexus' || '' }}
+          shared: ${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'NEXUS_HOST NEXUS_PORT' || '' }}
+
+      # Modules through Nexus's go-proxy, anonymously: Nexus is plain HTTP and Go
+      # refuses to send credentials to an http:// proxy. No ",direct".
+      - name: Point GOPROXY at Nexus
+        env:
+          NEXUS_HOST_VALUE: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_HOST || (inputs.secrets-source != 'openbao' && secrets.NEXUS_HOST || '') }}
+          NEXUS_PORT_VALUE: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_PORT || (inputs.secrets-source != 'openbao' && secrets.NEXUS_PORT || '') }}
+        run: |
+          if [ -n "$NEXUS_HOST_VALUE" ]; then
+            echo "GOPROXY=http://${NEXUS_HOST_VALUE}${NEXUS_PORT_VALUE:+:$NEXUS_PORT_VALUE}/repository/go-proxy/" >> "$GITHUB_ENV"
+          else
+            echo "No Nexus host: the default GOPROXY stays"
+          fi
+
+      # Root in the container on a workspace another user owns: git refuses it.
+      - name: Trust the workspace
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Test
+        run: ${{ inputs.go-test-command }}
+
+      - name: Build
+        run: ${{ inputs.go-build-command }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact-name }}-backend
+          path: |
+            ${{ inputs.working-directory }}/${{ inputs.dist-dir }}/gpx_*
+            ${{ inputs.working-directory }}/${{ inputs.dist-dir }}/go_plugin_build_manifest
+          if-no-files-found: error
+
+      - name: Return workspace ownership to the runner user
+        if: always()
+        run: |
+          owner=$(stat -c '%u:%g' "$RUNNER_TEMP")
+          chown -R "$owner" "$GITHUB_WORKSPACE" || true
+
+  package:
+    needs: [checks, backend]
+    # Runs when checks and backend succeeded or were skipped (off by input).
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+      id-token: write
+    container:
+      image: node:${{ inputs.node-version }}
+      options: ${{ inputs.secrets-source == 'openbao' && '--network ocs_openbao' || '' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      plugin-id: ${{ steps.zip.outputs.plugin-id }}
+      zip: ${{ steps.zip.outputs.zip }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # Every input this job interprets, before anything reads a secret.
+      - name: Check the inputs
+        shell: bash
+        env:
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+          BUILD_IMAGE: ${{ inputs.build-image }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          SECRETS_SOURCE: ${{ inputs.secrets-source }}
+          OPENBAO_ROLE: ${{ inputs.openbao-role }}
+        run: |
+          set -euo pipefail
+          case "$PACKAGE_MANAGER" in npm | yarn) ;; *) echo "::error::package-manager must be npm or yarn, got '$PACKAGE_MANAGER'"; exit 1 ;; esac
+          case "$SECRETS_SOURCE" in github | openbao) ;; *) echo "::error::secrets-source must be github or openbao, got '$SECRETS_SOURCE'"; exit 1 ;; esac
+          if [ "$SECRETS_SOURCE" = openbao ] && [ -z "$OPENBAO_ROLE" ]; then echo "::error::secrets-source: openbao needs openbao-role"; exit 1; fi
+          if [ "$BUILD_IMAGE" = true ] && [ -z "$IMAGE_NAME" ]; then echo "::error::build-image needs image-name"; exit 1; fi
+          [ -f package.json ] || { echo "::error::no package.json in $PWD (working-directory)"; exit 1; }
+
+      # On a tag: the tag without a leading v, written to package.json now, so
+      # the build puts it in plugin.json. Elsewhere: package.json's own.
+      - name: Resolve the version
+        id: version
+        shell: bash
+        env:
+          FROM_TAG: ${{ inputs.version-from-tag && github.ref_type == 'tag' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$FROM_TAG" = true ]; then
+            version="${TAG#v}"
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::tag '$TAG' is not a version (x.y.z or vx.y.z, optional -pre)"; exit 1
+            fi
+            node -e 'const f="package.json",p=require("./"+f);p.version=process.argv[1];require("fs").writeFileSync(f,JSON.stringify(p,null,2)+"\n")' "$version"
+          else
+            version="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
+
+      - name: Read Nexus from OpenBao
+        if: inputs.secrets-source == 'openbao'
+        uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/actions/openbao-secrets@feat/grafana-plugin-workflow
+        with:
+          openbao-url: ${{ inputs.openbao-url }}
+          role: ${{ inputs.openbao-role }}
+          tools: ${{ contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'nexus' || '' }}
+          shared: ${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD' || '' }}
+
+      - name: Set up Nexus npm registry
+        uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/actions/npm-context@feat/grafana-plugin-workflow
+        with:
+          registry-repo: npm-proxy
+          nexus-host: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_HOST || (inputs.secrets-source != 'openbao' && secrets.NEXUS_HOST || '') }}
+          nexus-port: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_PORT || (inputs.secrets-source != 'openbao' && secrets.NEXUS_PORT || '') }}
+          nexus-username: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_USERNAME || (inputs.secrets-source != 'openbao' && secrets.NEXUS_USERNAME || '') }}
+          nexus-password: ${{ inputs.secrets-source == 'openbao' && env.NEXUS_PASSWORD || (inputs.secrets-source != 'openbao' && secrets.NEXUS_PASSWORD || '') }}
+
+      - name: Export build env
+        if: inputs.build-env != ''
+        env:
+          BUILD_ENV: ${{ inputs.build-env }}
+        run: |
+          printf '%s\n' "$BUILD_ENV" | while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              echo "$line" >> "$GITHUB_ENV"
+            fi
+          done
+
+      - name: Install
+        run: ${{ inputs.install-command != '' && inputs.install-command || (inputs.package-manager == 'yarn' && 'reg="$(npm config get registry)"; reg="${reg%/}/"; sed -i -E "s#https://registry\.(yarnpkg\.com|npmjs\.org)/#$reg#g" yarn.lock; cp "$NPM_CONFIG_USERCONFIG" .npmrc; yarn install --frozen-lockfile --non-interactive' || 'npm ci --no-audit --no-fund') }}
+
+      - name: Build
+        run: ${{ inputs.build-command != '' && inputs.build-command || (inputs.package-manager == 'yarn' && 'yarn build' || 'npm run build') }}
+
+      # After the build: a frontend build may empty dist/.
+      - name: Download the backend binaries
+        if: inputs.go-version != ''
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          name: ${{ inputs.artifact-name }}-backend
+          path: ${{ inputs.working-directory }}/${{ inputs.dist-dir }}
+
+      - name: Sign
+        if: inputs.sign-root-urls != ''
+        env:
+          GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
+          SIGN_ROOT_URLS: ${{ inputs.sign-root-urls }}
+          SIGN_PLUGIN_VERSION: ${{ inputs.sign-plugin-version }}
+          DIST_DIR: ${{ inputs.dist-dir }}
+        run: |
+          [ -n "$GRAFANA_ACCESS_POLICY_TOKEN" ] || { echo "::error::sign-root-urls is set but the secret GRAFANA_ACCESS_POLICY_TOKEN is empty"; exit 1; }
+          npx --yes "@grafana/sign-plugin@${SIGN_PLUGIN_VERSION}" --distDir "$DIST_DIR" --rootUrls "$SIGN_ROOT_URLS"
+
+      - name: Package
+        id: zip
+        uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/actions/grafana-plugin-package@feat/grafana-plugin-workflow
+        with:
+          dist-dir: ${{ inputs.working-directory }}/${{ inputs.dist-dir }}
+          version: ${{ steps.version.outputs.version }}
+          out-dir: ${{ github.workspace }}/grafana-plugin-out/release
+          exclude: ${{ inputs.package-exclude }}
+
+      # The default image's build context, next to the zip in the artifact:
+      # docker-build.yml extracts the artifact and builds it as it is.
+      - name: Write the default image
+        if: inputs.dockerfile == ''
+        shell: bash
+        working-directory: ${{ github.workspace }}/grafana-plugin-out
+        env:
+          PLUGIN_ID: ${{ steps.zip.outputs.plugin-id }}
+          ZIP: ${{ steps.zip.outputs.zip }}
+          NGINX_IMAGE: ${{ inputs.nginx-image }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > nginx.conf <<'CONF'
+          # GET /<plugin-id>-<version>.zip, /<plugin-id>.zip (whatever this image carries), /health.
+          server {
+              listen 8080;
+              server_name _;
+              root /usr/share/nginx/html;
+              autoindex on;
+              location = /health {
+                  access_log off;
+                  default_type text/plain;
+                  return 200 "ok\n";
+              }
+              location ~ \.zip$ {
+                  default_type application/zip;
+              }
+          }
+          CONF
+          cat > Dockerfile <<DOCKERFILE
+          # Written by workflow-catalog grafana-plugin.yml for $REPOSITORY:
+          # nginx serving $ZIP. Built from the workflow artifact; copies only.
+          FROM $NGINX_IMAGE
+          LABEL org.opencontainers.image.source="https://github.com/$REPOSITORY" \\
+                org.opencontainers.image.title="$PLUGIN_ID"
+          COPY nginx.conf /etc/nginx/conf.d/default.conf
+          COPY release/ /usr/share/nginx/html/
+          USER root
+          RUN ln -s "$ZIP" "/usr/share/nginx/html/$PLUGIN_ID.zip"
+          USER 101
+          EXPOSE 8080
+          HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \\
+            CMD wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1
+          DOCKERFILE
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.dockerfile == '' && format('{0}/grafana-plugin-out', github.workspace) || format('{0}/grafana-plugin-out/release', github.workspace) }}
+          if-no-files-found: error
+
+      # This container runs as root, and a root-owned workspace breaks the next
+      # non-container checkout.
+      - name: Return workspace ownership to the runner user
+        if: always()
+        working-directory: ${{ github.workspace }}
+        run: |
+          rm -f "${{ inputs.working-directory }}/.npmrc"
+          owner=$(stat -c '%u:%g' "$RUNNER_TEMP")
+          chown -R "$owner" "$GITHUB_WORKSPACE" || true
+
+  image:
+    needs: [package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && inputs.build-image && github.event_name != 'pull_request' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/workflows/docker-build.yml@feat/grafana-plugin-workflow
+    secrets: inherit
+    with:
+      runs-on: ${{ inputs.runs-on }}
+      secrets-source: ${{ inputs.secrets-source }}
+      openbao-url: ${{ inputs.openbao-url }}
+      openbao-role: ${{ inputs.openbao-role }}
+      openbao-tools: ${{ inputs.openbao-tools }}
+      image-name: ${{ inputs.image-name }}
+      artifact-name: ${{ inputs.artifact-name }}
+      artifact-path: ${{ inputs.dockerfile == '' && 'grafana-plugin-image' || inputs.release-dir }}
+      context: ${{ inputs.dockerfile == '' && 'grafana-plugin-image' || inputs.docker-context }}
+      dockerfile: ${{ inputs.dockerfile == '' && 'grafana-plugin-image/Dockerfile' || inputs.dockerfile }}
+      release: ${{ github.ref_type == 'tag' }}
+      environment: ${{ github.ref_type == 'tag' && 'prod' || 'dev' }}
+      insecure-registry: ${{ inputs.insecure-registry }}
+      scan-image: ${{ inputs.scan-image }}
+      scan-severity-cutoff: ${{ inputs.scan-severity-cutoff }}
+      scan-fail-build: ${{ inputs.scan-fail-build }}
+      generate-sbom: ${{ inputs.generate-sbom && github.ref_type == 'tag' }}
+      sbom-project-name: ${{ inputs.image-name }}-image
+      sbom-project-version: ${{ needs.package.outputs.version }}
