@@ -44,6 +44,7 @@ workflow.
 | --- | --- | --- |
 | [`nexus-context`](../.github/actions/nexus-context/action.yml) | Configure pip + twine for a Nexus `dev`/`prod` context (writes `pip.conf` / `.pypirc`, exports `PIP_CONFIG_FILE` + `TWINE_REPOSITORY`). | `context` (dev/prod), `config-dir` |
 | [`npm-context`](../.github/actions/npm-context/action.yml) | Point npm at a Nexus registry for the rest of the job (writes `~/.npmrc`, exports `NPM_CONFIG_USERCONFIG`). The Node counterpart of `nexus-context`, on the same secrets. | `registry-repo`, `nexus-host`, `nexus-port`, `nexus-username`, `nexus-password` |
+| [`grafana-plugin-package`](../.github/actions/grafana-plugin-package/action.yml) | Package a built Grafana plugin as Grafana installs it: `<plugin-id>-<version>.zip` holding `<plugin-id>/`, and its `.sha256`. Refuses a `plugin.json` of another version. | `dist-dir`, `version`, `out-dir`, `exclude` |
 | [`dependency-track-upload`](../.github/actions/dependency-track-upload/action.yml) | Upload a CycloneDX SBOM to Dependency-Track (`POST /api/v1/bom`). Language/tool-agnostic. | `bom-file`, `project-name`, `project-version`, `server-url`, `api-key` |
 | [`cosign-sign`](../.github/actions/cosign-sign/action.yml) | Install Cosign and sign pushed image references by digest (key-based). Reuses the runner's registry logins. | `images`, `digest`, `private-key`, `password` |
 | [`gitleaks-scan`](../.github/actions/gitleaks-scan/action.yml) | **Gitleaks** secret scan of the checked-out repo, scoped from the triggering event. Needs `fetch-depth: 0`. | `github-token`, `license` |
@@ -60,6 +61,7 @@ workflow.
 | [`docker-build.yml`](../.github/workflows/docker-build.yml) | primitive | Language-agnostic **image build + push** (Nexus / GHCR / Docker Hub) with optional image SBOM → Dependency-Track, optional **Checkov** Dockerfile lint (`scan-dockerfile`), **Grype** CVE gate (`scan-image`), **Dockle** image-hardening lint (`lint-image`), and **Cosign** image signing (`sign-image`, release builds). Builds that install packages in a `RUN` step route them through Nexus with `mount-pip-index` / `mount-npm-registry`. |
 | [`gitleaks.yml`](../.github/workflows/gitleaks.yml) | primitive | **Secret scanning** with Gitleaks. Dual-triggered: `workflow_call` (reusable) **and** `push`/`pull_request` (guards this repo). |
 | [`node-workflow.yml`](../.github/workflows/node-workflow.yml) | all-in-one | Node/React **install → lint → build → test**, with optional Nexus registry (`use-nexus-registry`), npm SBOM and image build via toggles. |
+| [`grafana-plugin.yml`](../.github/workflows/grafana-plugin.yml) | all-in-one | Grafana plugin **checks → (Go backend) → zip → nginx image** serving the zip, for a Grafana that installs plugins from inside the cluster. Composes `node-workflow.yml`, `grafana-plugin-package` and `docker-build.yml`. Outputs `version`, `plugin-id`, `zip`. |
 
 ### Callers
 
@@ -174,6 +176,7 @@ full form above, or check the catalog out and use a local path.
 - [sbom-dependency-track.md](sbom-dependency-track.md) — SBOM generation & DT integration
 - [security-scanning.md](security-scanning.md) — Gitleaks secret scanning, Grype image CVE gate & Cosign image signing
 - [node-workflow.md](node-workflow.md) — the Node/React reusable workflow
+- [grafana-plugin.md](grafana-plugin.md) — the Grafana plugin reusable workflow (zip + nginx image)
 - [manual-docker-build-develop.md](manual-docker-build-develop.md) — manual image builds on develop
 - [releasing.md](releasing.md) — releasing the catalog, pinning its self-references, and how callers pin it
 - [docker-build-network.md](docker-build-network.md) — the three network hops of an image build on a runner with no internet egress (builder image, `FROM` resolution, push) and which input covers each

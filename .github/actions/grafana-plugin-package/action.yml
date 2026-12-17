@@ -1,0 +1,61 @@
+name: "Grafana plugin package"
+description: >
+  Package a built Grafana plugin the way Grafana installs it:
+  <plugin-id>-<version>.zip, holding one folder <plugin-id>/, and its .sha256.
+  The plugin id comes from plugin.json; its info.version must equal `version`
+  (the build writes it from package.json), otherwise the step fails. Source
+  maps are left out; backend binaries (gpx_*) get their execute bit back.
+  Needs bash, python3 and sha256sum (Debian-based node or golang images);
+  no network. Signing is not done here: sign the dist directory before.
+
+inputs:
+  dist-dir:
+    description: "The build output, plugin.json at its top"
+    required: false
+    default: "dist"
+  version:
+    description: "The version the zip carries (plugin.json must say the same)"
+    required: true
+  out-dir:
+    description: "Where to write the zip and its .sha256 (created)"
+    required: false
+    default: "release"
+  exclude:
+    description: >
+      More paths to leave out, globs relative to the plugin folder, one per
+      line (`*` crosses `/`). *.map is always left out.
+    required: false
+    default: ""
+
+outputs:
+  zip:
+    description: "The zip's file name (no directory)"
+    value: ${{ steps.package.outputs.zip }}
+  plugin-id:
+    description: "The plugin id, from plugin.json"
+    value: ${{ steps.package.outputs.plugin-id }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Package the plugin
+      id: package
+      shell: bash
+      # Every value through the environment, never ${{ }} in the script.
+      env:
+        DIST_DIR: ${{ inputs.dist-dir }}
+        VERSION: ${{ inputs.version }}
+        OUT_DIR: ${{ inputs.out-dir }}
+        EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        set -euo pipefail
+        excludes=()
+        while IFS= read -r line; do
+          line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+          [ -n "$line" ] && excludes+=("$line")
+        done <<< "$EXCLUDE"
+        zip="$(bash "$GITHUB_ACTION_PATH/package.sh" "$DIST_DIR" "$VERSION" "$OUT_DIR" "${excludes[@]}" | tail -n 1)"
+        (cd "$OUT_DIR" && sha256sum "$zip" > "$zip.sha256")
+        echo "zip=$zip" >> "$GITHUB_OUTPUT"
+        echo "plugin-id=${zip%-"$VERSION".zip}" >> "$GITHUB_OUTPUT"
+        echo "Packaged $OUT_DIR/$zip"

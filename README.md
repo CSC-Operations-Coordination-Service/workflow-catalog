@@ -18,8 +18,10 @@ full building-block reference, composition styles, use cases, and conventions.
 | [`docker-build.yml`](.github/workflows/docker-build.yml) | reusable workflow | Image build + push (+ image SBOM, + optional Checkov/Grype/Dockle scans, + optional Cosign signing) |
 | [`gitleaks.yml`](.github/workflows/gitleaks.yml) | reusable workflow | Secret scanning (Gitleaks) — reusable + self-triggering |
 | [`node-workflow.yml`](.github/workflows/node-workflow.yml) | reusable workflow | Node/React CI (all-in-one, toggleable) |
+| [`grafana-plugin.yml`](.github/workflows/grafana-plugin.yml) | reusable workflow | Grafana plugin: build → zip → nginx image serving it (optional Go backend, signing) |
 | [`nexus-context`](.github/actions/nexus-context/action.yml) | composite action | pip/twine config for a Nexus dev/prod context |
 | [`npm-context`](.github/actions/npm-context/action.yml) | composite action | npm config for a Nexus registry (the Node counterpart) |
+| [`grafana-plugin-package`](.github/actions/grafana-plugin-package/action.yml) | composite action | Package a built Grafana plugin as the zip Grafana installs |
 | [`dependency-track-upload`](.github/actions/dependency-track-upload/action.yml) | composite action | Upload a CycloneDX SBOM to Dependency-Track |
 | [`gitleaks-scan`](.github/actions/gitleaks-scan/action.yml) | composite action | Gitleaks secret scan of the checked-out repo |
 | [`checkov-scan`](.github/actions/checkov-scan/action.yml) | composite action | Checkov IaC misconfiguration lint (Dockerfile, K8s, Terraform, …) |
@@ -35,6 +37,7 @@ full building-block reference, composition styles, use cases, and conventions.
 - [SBOM & Dependency-Track](docs/sbom-dependency-track.md)
 - [Security scanning (Gitleaks & Grype)](docs/security-scanning.md)
 - [Node/React reusable workflow](docs/node-workflow.md)
+- [Grafana plugin reusable workflow](docs/grafana-plugin.md)
 - [Manual develop image builds](docs/manual-docker-build-develop.md)
 - [Releasing and pinning the catalog](docs/releasing.md)
 
