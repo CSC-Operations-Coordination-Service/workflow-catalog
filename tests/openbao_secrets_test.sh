@@ -299,7 +299,13 @@ DT = ["DEPENDENCYTRACK_URL", "DEPENDENCYTRACK_API_KEY"]
 READS = {
     ("node-workflow.yml", "node-ci", "Read secrets from OpenBao"): pick("nexus", NEXUS),
     ("node-workflow.yml", "sbom-publish", "Read secrets from OpenBao"): pick("dependency-track", DT),
-    ("docker-build.yml", "docker", "Read secrets from OpenBao"): {**pick("nexus", NEXUS + REGISTRY), **env("environment")},
+    # openbao-nexus-login: repo turns its shared list off and reads the
+    # repository's own Nexus names instead (dev registry only).
+    ("docker-build.yml", "docker", "Read secrets from OpenBao"): {
+        "tools": pick("nexus", [])["tools"],
+        "shared": "${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && inputs.openbao-nexus-login != 'repo' && '%s' || '' }}" % " ".join(NEXUS + REGISTRY),
+        "repo": "${{ inputs.openbao-nexus-login == 'repo' && '%s' || '' }}" % " ".join(NEXUS + REGISTRY[:1]),
+        **env("environment")},
     ("docker-build.yml", "docker", "Read Docker Hub secrets from OpenBao"): {**pick("dockerhub", ["DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"]), **env("environment")},
     ("docker-build.yml", "docker", "Read Dependency-Track secrets from OpenBao"): {**pick("dependency-track", DT), **env("environment")},
     ("docker-build.yml", "docker", "Read Cosign secrets from OpenBao"): {"tools": "cosign", **env("environment")},
@@ -335,12 +341,13 @@ for n, f in files.items():
             key = (n, job, s.get("name"))
             at = "%s %s '%s'" % key
             w = s.get("with") or {}
-            if "shared" in w:
-                m = NAMES.search(str(w["shared"]))
-                if m:
-                    given |= set(m.group(1).split())
-                else:
-                    bad.append("%s: shared names no list of values" % at)
+            for k in ("shared", "repo"):
+                if k in w:
+                    m = NAMES.search(str(w[k]))
+                    if m:
+                        given |= set(m.group(1).split())
+                    else:
+                        bad.append("%s: %s names no list of values" % (at, k))
             if key not in READS:
                 bad.append("%s: a read the pin does not know" % at)
                 continue

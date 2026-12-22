@@ -11,7 +11,9 @@ name: Docker build (reusable)
 #   COSIGN_PRIVATE_KEY, COSIGN_PASSWORD (only when sign-image: true, release builds)
 # or, with secrets-source: openbao, the same values from OpenBao only, never
 # from these secrets (docs/openbao-secrets.md). In that mode the signing key
-# comes from the devsecops layout only: openbao-tools must list cosign.
+# comes from the devsecops layout only: openbao-tools must list cosign. With
+# openbao-nexus-login: repo, every Nexus value comes from the repository's own
+# path, ocs/ci/<repository>/, so its build pushes with a Nexus account of its own.
 
 on:
   workflow_call:
@@ -263,6 +265,20 @@ on:
         required: false
         type: string
         default: ""
+      openbao-nexus-login:
+        description: >
+          Where the Nexus values come from in openbao mode. `shared` (default):
+          ocs/ci/shared, or devsecops/ci/<dev|prod>/nexus with nexus in
+          openbao-tools, the login every repository's build shares. `repo`: all
+          five, NEXUS_HOST, NEXUS_PORT, NEXUS_USERNAME, NEXUS_PASSWORD and
+          NEXUS_DOCKER_REGISTRY_DEV, from ocs/ci/<this repository>/, which only
+          this repository's role reads: a Nexus account of its own, which Nexus
+          can limit to the repository's images. Dev builds only (environment:
+          dev, not a tag build), without nexus in openbao-tools. Only with
+          secrets-source: openbao. Any other value stops the job.
+        required: false
+        type: string
+        default: shared
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -407,8 +423,50 @@ jobs:
           fi
           echo "secrets-source: openbao, openbao-tools: ${OPENBAO_TOOLS:-none}"
 
+      # openbao-nexus-login: repo reads the Nexus values from ocs/ci/<repository>/
+      # with the repository's base role, which the action never suffixes for the
+      # ocs layout: a tag build would log in with that same role, so the
+      # per-repository login is for dev builds only until a repository needs a
+      # release login of its own (then ocs/ci/<repository> gets a -release
+      # counterpart). With nexus in openbao-tools, the shared devsecops login
+      # would be read too: refused, as is any value but shared and repo.
+      # Refused before anything is read or built.
+      - name: Check openbao-nexus-login
+        shell: sh
+        env:
+          NEXUS_LOGIN: ${{ inputs.openbao-nexus-login }}
+          SECRETS_SOURCE: ${{ inputs.secrets-source }}
+          OPENBAO_TOOLS: ${{ inputs.openbao-tools }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -eu
+          case $NEXUS_LOGIN in
+            shared) echo "openbao-nexus-login: shared"; exit 0 ;;
+            repo) ;;
+            *)
+              printf "::error::openbao-nexus-login must be 'shared' (the default) or 'repo', got '%s'.\n" "$(printf '%s' "$NEXUS_LOGIN" | tr '\t\n\r' '   ')"
+              exit 1 ;;
+          esac
+          if [ "$SECRETS_SOURCE" != openbao ]; then
+            echo "::error::openbao-nexus-login: repo reads the Nexus values from OpenBao: it needs secrets-source: openbao."
+            exit 1
+          fi
+          case " $OPENBAO_TOOLS " in
+            *" nexus "*)
+              echo "::error::openbao-nexus-login: repo reads every Nexus value from ocs/ci/<repository>/: remove nexus from openbao-tools, which would read the shared devsecops login."
+              exit 1 ;;
+          esac
+          if [ "$ENVIRONMENT" != dev ] || [ "${REF_TYPE:-}" = tag ]; then
+            printf "::error::openbao-nexus-login: repo is for dev builds only (environment: dev, not a tag build), got environment '%s' on a '%s' build.\n" "$(printf '%s' "$ENVIRONMENT" | tr '\t\n\r' '   ')" "${REF_TYPE:-}"
+            exit 1
+          fi
+          echo "openbao-nexus-login: repo (ocs/ci/<repository>/NEXUS_*)"
+
       # Each read sets exactly one of tools / shared: the devsecops layout when the
       # caller lists the tool in openbao-tools, the ocs/ci/shared names otherwise.
+      # The Nexus read sets repo instead with openbao-nexus-login: repo (the
+      # repository's own ocs/ci/<repository>/ names).
       # The one exception is the Cosign read, which is not here: it sits right
       # before "Sign image (Cosign)" and reads the devsecops layout only.
       # In the devsecops layout a non-tag build gets only NEXUS_DOCKER_REGISTRY_DEV
@@ -421,7 +479,9 @@ jobs:
           openbao-url: ${{ inputs.openbao-url }}
           role: ${{ inputs.openbao-role }}
           tools: ${{ contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'nexus' || '' }}
-          shared: ${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD NEXUS_DOCKER_REGISTRY_DEV NEXUS_DOCKER_REGISTRY_PROD' || '' }}
+          shared: ${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && inputs.openbao-nexus-login != 'repo' && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD NEXUS_DOCKER_REGISTRY_DEV NEXUS_DOCKER_REGISTRY_PROD' || '' }}
+          # openbao-nexus-login: repo, checked above: dev builds, nexus not in tools.
+          repo: ${{ inputs.openbao-nexus-login == 'repo' && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD NEXUS_DOCKER_REGISTRY_DEV' || '' }}
           environment: ${{ inputs.environment }}
 
       - name: Read Docker Hub secrets from OpenBao

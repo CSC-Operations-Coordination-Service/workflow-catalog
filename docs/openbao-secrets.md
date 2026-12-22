@@ -44,6 +44,7 @@ URL.
 | `openbao-url` | `https://openbao:8200` | Reachable from the runner pool only (overlay `ocs_openbao`). `https://` only: any other scheme stops the job before the login, which would send the job's token in clear |
 | `openbao-role` | — | The repository's JWT role, `ci-<repo>` (the base name: in the devsecops layout the action adds `-release` or `-sign` itself) |
 | `openbao-tools` | — | Tools read from the [devsecops layout](#the-devsecops-layout-openbao-tools), separated by single spaces on one line (`nexus sonarqube`). An unknown name, a comma, a tab or a newline stops the job at the step "Check secrets-source and openbao-tools". Empty: every value from `ocs/ci/shared`, as before. With `sign-image` on a `release` build, `cosign` is required, and so are a tag build and `environment: prod` ([the signing key](#the-signing-key-cosign)) |
+| `openbao-nexus-login` | `shared` | `docker-build.yml` only. `repo`: every Nexus value from the repository's own path, for a Nexus account of its own ([below](#a-nexus-account-of-the-repositorys-own-openbao-nexus-login-repo)). Dev builds only. Any other value stops the job at the step "Check openbao-nexus-login" |
 | `runs-on` | `self-hosted` | Use `containerized` (a single label; the input is a string, not a list) |
 
 Two things the **caller job** must do, because a reusable workflow cannot grant
@@ -103,7 +104,7 @@ without its value.
 | `node-workflow.yml` | `use-nexus-registry` | `NEXUS_HOST`, `NEXUS_PORT`, `NEXUS_USERNAME`, `NEXUS_PASSWORD` |
 | `node-workflow.yml` | `run-sonarqube` (job `sonarqube`) | `SONAR_TOKEN`, `SONAR_HOST_URL` |
 | `node-workflow.yml` | `generate-sbom` | `DEPENDENCYTRACK_URL`, `DEPENDENCYTRACK_API_KEY` |
-| `docker-build.yml` | always | `NEXUS_HOST`, `NEXUS_PORT`, `NEXUS_USERNAME`, `NEXUS_PASSWORD`, `NEXUS_DOCKER_REGISTRY_DEV`, `NEXUS_DOCKER_REGISTRY_PROD` |
+| `docker-build.yml` | always, but with `openbao-nexus-login: repo` ([below](#a-nexus-account-of-the-repositorys-own-openbao-nexus-login-repo)) | `NEXUS_HOST`, `NEXUS_PORT`, `NEXUS_USERNAME`, `NEXUS_PASSWORD`, `NEXUS_DOCKER_REGISTRY_DEV`, `NEXUS_DOCKER_REGISTRY_PROD` |
 | `docker-build.yml` | `push-to-dockerhub` | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` |
 | `docker-build.yml` | `generate-sbom` | `DEPENDENCYTRACK_URL`, `DEPENDENCYTRACK_API_KEY` |
 | `docker-build.yml` | `sign-image` on a `release` build | none: the signing key comes from the devsecops layout only, with `cosign` in `openbao-tools` ([the signing key](#the-signing-key-cosign)) |
@@ -123,6 +124,43 @@ caller lists `sonarqube` in `openbao-tools`: the URL and token then come from
 `devsecops/ci/<dev|prod>/sonarqube`, which must be stored instead.
 `bao kv metadata get -mount=ocs ci/shared/SONAR_HOST_URL` shows whether it
 exists, without its value.
+
+### A Nexus account of the repository's own (`openbao-nexus-login: repo`)
+
+Every value above, and the devsecops `nexus` tool, give a build the login all
+repositories share, which may push any image. With
+`openbao-nexus-login: repo`, `docker-build.yml` reads its five Nexus values
+from the repository's own path instead, and nothing from `ocs/ci/shared`:
+
+| Path | Holds |
+| --- | --- |
+| `ocs/ci/<repository>/NEXUS_USERNAME`, `NEXUS_PASSWORD` | the repository's Nexus account, which Nexus limits to its images |
+| `ocs/ci/<repository>/NEXUS_HOST`, `NEXUS_PORT` | the Nexus the package index is read from (`mount-pip-index`, `mount-npm-registry`) |
+| `ocs/ci/<repository>/NEXUS_DOCKER_REGISTRY_DEV` | the dev registry, `host:port` |
+
+Its JWT role then needs only that path: no policy on `ocs/ci/shared` nor on
+`devsecops/ci/<dev|prod>/nexus`, both of which hold the shared password.
+For dev builds only (`environment: dev`, not a tag build): the ocs layout has
+no `-release` role, so a tag build would read with the same role. Not with
+`nexus` in `openbao-tools`. `push-to-dockerhub`, `generate-sbom` and
+`sign-image` read values of their own, which such a role does not reach:
+leave them off, or give the role those paths too. The step "Check
+openbao-nexus-login" refuses the rest before anything is read.
+
+```yaml
+jobs:
+  image:
+    permissions:
+      contents: read
+      id-token: write
+    uses: CSC-Operations-Coordination-Service/workflow-catalog/.github/workflows/docker-build.yml@develop
+    with:
+      runs-on: containerized
+      secrets-source: openbao
+      openbao-role: ci-<repo>
+      openbao-nexus-login: repo
+      environment: dev
+```
 
 ### The devsecops layout (`openbao-tools`)
 
