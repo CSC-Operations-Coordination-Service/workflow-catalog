@@ -150,10 +150,14 @@ runs:
         # Split on any whitespace, so a caller can pass the names on one line
         # (from an expression) or one per line (a block scalar). No globbing.
         set -f
+        # vault-action splits its `secrets` input on ';' only, not on line
+        # breaks: each entry ends with ' ;' (a trailing one is ignored).
+        # Without it, two names or more fail as one entry ("You must provide
+        # a valid path and key").
         {
           echo "secrets<<EOF_MAP"
-          for n in $SHARED; do echo "ocs/data/ci/shared/${n} value | ${n}"; done
-          for n in $REPO; do echo "ocs/data/ci/${REPO_NAME}/${n} value | ${n}"; done
+          for n in $SHARED; do echo "ocs/data/ci/shared/${n} value | ${n} ;"; done
+          for n in $REPO; do echo "ocs/data/ci/${REPO_NAME}/${n} value | ${n} ;"; done
           echo "EOF_MAP"
         } >> "$GITHUB_OUTPUT"
 
