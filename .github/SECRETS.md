@@ -34,7 +34,7 @@ placeholders while rendering those files into `$HOME`.
 ## Nexus — shared credentials
 
 > With `secrets-source: openbao` and `openbao-nexus-login: repo`
-> (`docker-build.yml`, dev builds), every Nexus value of this page comes from
+> (`docker-build.yml`, `environment: dev`), every Nexus value of this page comes from
 > the repository's own OpenBao path instead: a Nexus account of its own
 > ([docs/openbao-secrets.md](../docs/openbao-secrets.md#a-nexus-account-of-the-repositorys-own-openbao-nexus-login-repo)).
 

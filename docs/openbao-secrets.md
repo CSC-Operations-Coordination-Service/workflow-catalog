@@ -44,7 +44,7 @@ URL.
 | `openbao-url` | `https://openbao:8200` | Reachable from the runner pool only (overlay `ocs_openbao`). `https://` only: any other scheme stops the job before the login, which would send the job's token in clear |
 | `openbao-role` | — | The repository's JWT role, `ci-<repo>` (the base name: in the devsecops layout the action adds `-release` or `-sign` itself) |
 | `openbao-tools` | — | Tools read from the [devsecops layout](#the-devsecops-layout-openbao-tools), separated by single spaces on one line (`nexus sonarqube`). An unknown name, a comma, a tab or a newline stops the job at the step "Check secrets-source and openbao-tools". Empty: every value from `ocs/ci/shared`, as before. With `sign-image` on a `release` build, `cosign` is required, and so are a tag build and `environment: prod` ([the signing key](#the-signing-key-cosign)) |
-| `openbao-nexus-login` | `shared` | `docker-build.yml` only. `repo`: every Nexus value from the repository's own path, for a Nexus account of its own ([below](#a-nexus-account-of-the-repositorys-own-openbao-nexus-login-repo)). Dev builds only. Any other value stops the job at the step "Check openbao-nexus-login" |
+| `openbao-nexus-login` | `shared` | `docker-build.yml` only. `repo`: every Nexus value from the repository's own path, for a Nexus account of its own ([below](#a-nexus-account-of-the-repositorys-own-openbao-nexus-login-repo)). `environment: dev` only, branch or tag builds. Any other value stops the job at the step "Check openbao-nexus-login" |
 | `runs-on` | `self-hosted` | Use `containerized` (a single label; the input is a string, not a list) |
 
 Two things the **caller job** must do, because a reusable workflow cannot grant
@@ -140,9 +140,13 @@ from the repository's own path instead, and nothing from `ocs/ci/shared`:
 
 Its JWT role then needs only that path: no policy on `ocs/ci/shared` nor on
 `devsecops/ci/<dev|prod>/nexus`, both of which hold the shared password.
-For dev builds only (`environment: dev`, not a tag build): the ocs layout has
-no `-release` role, so a tag build would read with the same role. Not with
-`nexus` in `openbao-tools`. `push-to-dockerhub`, `generate-sbom` and
+For `environment: dev` only, on a branch or a tag build alike: the ocs layout
+has no `-release` role, so a tag build reads with the same role and the same
+account, which holds the dev registry only. A tag build with `release: true`
+pushes its version tags (`<version>`, `<major>.<minor>`, `latest`) to the dev
+registry; with `release: false`, `sha-<commit>` only. Which refs may log in is
+decided by the role's binding in the platform repository (a branch, the version
+tags). Not with `nexus` in `openbao-tools`. `push-to-dockerhub`, `generate-sbom` and
 `sign-image` read values of their own, which such a role does not reach:
 leave them off, or give the role those paths too. The step "Check
 openbao-nexus-login" refuses the rest before anything is read.

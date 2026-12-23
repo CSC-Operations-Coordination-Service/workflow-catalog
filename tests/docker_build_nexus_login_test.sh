@@ -61,6 +61,7 @@ for sh in $shells; do
   check "[$sh] repo passes: openbao, no nexus tool, dev, a branch build" \
     "ok repo openbao '' dev branch && ok repo openbao 'sonarqube dependency-track' dev branch"
   check "[$sh] repo passes on a pull request build (ref_type empty)" "ok repo openbao '' dev ''"
+  check "[$sh] repo passes on a tag build with environment dev" "ok repo openbao '' dev tag"
   check "[$sh] refuses another value, naming it" \
     "! ok Repo openbao '' dev branch && err Repo openbao '' dev branch | grep -qF \"must be 'shared' (the default) or 'repo', got 'Repo'\""
   check "[$sh] refuses an empty value and a newline in it" \
@@ -69,8 +70,9 @@ for sh in $shells; do
     "! ok repo github '' dev branch && err repo github '' dev branch | grep -q 'needs secrets-source: openbao'"
   check "[$sh] refuses repo with nexus in openbao-tools" \
     "! ok repo openbao nexus dev branch && ! ok repo openbao 'sonarqube nexus' dev branch && err repo openbao 'sonarqube nexus' dev branch | grep -q 'remove nexus from openbao-tools'"
-  check "[$sh] refuses repo for prod and on a tag build" \
-    "! ok repo openbao '' prod branch && ! ok repo openbao '' dev tag && err repo openbao '' dev tag | grep -q 'dev builds only'"
+  check "[$sh] refuses repo for prod, on a branch and on a tag build" \
+    "! ok repo openbao '' prod branch && ! ok repo openbao '' prod tag && err repo openbao '' prod tag | grep -q 'environment: dev only'"
+  check "[$sh] refuses repo with an empty environment" "! ok repo openbao '' '' tag"
 done
 
 # --- actionlint (pinned container)

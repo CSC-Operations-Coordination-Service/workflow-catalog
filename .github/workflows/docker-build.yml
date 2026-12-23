@@ -273,9 +273,10 @@ on:
           five, NEXUS_HOST, NEXUS_PORT, NEXUS_USERNAME, NEXUS_PASSWORD and
           NEXUS_DOCKER_REGISTRY_DEV, from ocs/ci/<this repository>/, which only
           this repository's role reads: a Nexus account of its own, which Nexus
-          can limit to the repository's images. Dev builds only (environment:
-          dev, not a tag build), without nexus in openbao-tools. Only with
-          secrets-source: openbao. Any other value stops the job.
+          can limit to the repository's images. environment: dev only, on a
+          branch or a tag build alike: the image goes to the dev registry. Not
+          with nexus in openbao-tools. Only with secrets-source: openbao. Any
+          other value stops the job.
         required: false
         type: string
         default: shared
@@ -425,11 +426,14 @@ jobs:
 
       # openbao-nexus-login: repo reads the Nexus values from ocs/ci/<repository>/
       # with the repository's base role, which the action never suffixes for the
-      # ocs layout: a tag build would log in with that same role, so the
-      # per-repository login is for dev builds only until a repository needs a
-      # release login of its own (then ocs/ci/<repository> gets a -release
-      # counterpart). With nexus in openbao-tools, the shared devsecops login
-      # would be read too: refused, as is any value but shared and repo.
+      # ocs layout: a tag build logs in with that same role and reads the same
+      # account. That account holds the dev registry only, so the per-repository
+      # login is for environment: dev only, on a branch or a tag build alike (a
+      # tag build then pushes its version tags to the dev registry). Which refs
+      # may log in is the role's binding, in the platform repository. A prod
+      # login of its own would need a -release counterpart of ocs/ci/<repository>.
+      # With nexus in openbao-tools, the shared devsecops login would be read
+      # too: refused, as is any value but shared and repo.
       # Refused before anything is read or built.
       - name: Check openbao-nexus-login
         shell: sh
@@ -457,11 +461,11 @@ jobs:
               echo "::error::openbao-nexus-login: repo reads every Nexus value from ocs/ci/<repository>/: remove nexus from openbao-tools, which would read the shared devsecops login."
               exit 1 ;;
           esac
-          if [ "$ENVIRONMENT" != dev ] || [ "${REF_TYPE:-}" = tag ]; then
-            printf "::error::openbao-nexus-login: repo is for dev builds only (environment: dev, not a tag build), got environment '%s' on a '%s' build.\n" "$(printf '%s' "$ENVIRONMENT" | tr '\t\n\r' '   ')" "${REF_TYPE:-}"
+          if [ "$ENVIRONMENT" != dev ]; then
+            printf "::error::openbao-nexus-login: repo is for environment: dev only (the repository's account holds the dev registry only), got environment '%s' on a '%s' build.\n" "$(printf '%s' "$ENVIRONMENT" | tr '\t\n\r' '   ')" "${REF_TYPE:-}"
             exit 1
           fi
-          echo "openbao-nexus-login: repo (ocs/ci/<repository>/NEXUS_*)"
+          echo "openbao-nexus-login: repo (ocs/ci/<repository>/NEXUS_*, ${REF_TYPE:-pull request} build, dev registry)"
 
       # Each read sets exactly one of tools / shared: the devsecops layout when the
       # caller lists the tool in openbao-tools, the ocs/ci/shared names otherwise.
@@ -480,7 +484,7 @@ jobs:
           role: ${{ inputs.openbao-role }}
           tools: ${{ contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && 'nexus' || '' }}
           shared: ${{ !contains(format(' {0} ', inputs.openbao-tools), ' nexus ') && inputs.openbao-nexus-login != 'repo' && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD NEXUS_DOCKER_REGISTRY_DEV NEXUS_DOCKER_REGISTRY_PROD' || '' }}
-          # openbao-nexus-login: repo, checked above: dev builds, nexus not in tools.
+          # openbao-nexus-login: repo, checked above: environment dev, nexus not in tools.
           repo: ${{ inputs.openbao-nexus-login == 'repo' && 'NEXUS_HOST NEXUS_PORT NEXUS_USERNAME NEXUS_PASSWORD NEXUS_DOCKER_REGISTRY_DEV' || '' }}
           environment: ${{ inputs.environment }}
 
