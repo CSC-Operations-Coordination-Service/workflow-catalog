@@ -21,7 +21,7 @@ on:
   workflow_call:
     inputs:
       project-dir:
-        description: "Directory containing the package (tox.ini, setup.cfg, ci/)"
+        description: "Directory containing the package (tox.ini, setup.cfg, ci/); also the SonarQube scan's base directory when it holds sonar-project.properties (the repository root otherwise)"
         required: false
         type: string
         default: "python-demo"
@@ -350,8 +350,28 @@ jobs:
           name: test-reports
           path: ${{ inputs.project-dir }}
 
+      # The scan's base directory is the one holding sonar-project.properties, as
+      # its paths are relative to it: project-dir when the file is there, the
+      # repository root otherwise. Callers do both with a package in a
+      # subdirectory, and a scan started from the wrong one finds no
+      # sonar.projectKey and fails.
+      - name: Find sonar-project.properties
+        id: sonar
+        env:
+          PROJECT_DIR: ${{ inputs.project-dir }}
+        run: |
+          if [ -f "$PROJECT_DIR/sonar-project.properties" ]; then
+            base="$PROJECT_DIR"
+          else
+            base=.
+          fi
+          echo "scan base directory: $base"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6.0.0
+        with:
+          projectBaseDir: ${{ steps.sonar.outputs.base }}
         env:
           SONAR_TOKEN: ${{ inputs.secrets-source == 'openbao' && env.SONAR_TOKEN || (inputs.secrets-source != 'openbao' && secrets.SONAR_TOKEN || '') }}
           SONAR_HOST_URL: ${{ inputs.secrets-source == 'openbao' && env.SONAR_HOST_URL || (inputs.secrets-source != 'openbao' && secrets.SONAR_HOST_URL || '') }}
